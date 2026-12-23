@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>テキストRPG：闇の魔王討伐記</title>
+<style>
+  body {
+    background-color: #111;
+    color: #fff;
+    font-family: "Hiragino Kaku Gothic ProN", "Meiryo", monospace;
+    display: flex;
+    justify-content: center;
+    padding: 20px;
+  }
+  #game-container {
+    width: 600px;
+    border: 3px solid #fff;
+    border-radius: 8px;
+    padding: 20px;
+    background-color: #000;
+    box-shadow: 0 0 15px rgba(255,255,255,0.2);
+  }
+  .window {
+    border: 2px solid #fff;
+    border-radius: 5px;
+    padding: 12px;
+    margin-bottom: 15px;
+  }
+  #status-bar {
+    display: flex;
+    justify-content: space-between;
+    font-weight: bold;
+    color: #7fffd4;
+  }
+  #equip-bar {
+    font-size: 0.9em;
+    color: #ccc;
+    margin-top: 5px;
+  }
+  #log-window {
+    height: 220px;
+    overflow-y: auto;
+    line-height: 1.6;
+    font-size: 0.95em;
+  }
+  #command-window {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  button {
+    background-color: #000;
+    color: #fff;
+    border: 2px solid #fff;
+    border-radius: 4px;
+    padding: 10px;
+    font-size: 1em;
+    cursor: pointer;
+    text-align: left;
+    font-family: inherit;
+  }
+  button:hover {
+    background-color: #333;
+    border-color: #ffd700;
+  }
+  button::before {
+    content: "▶ ";
+    color: #ffd700;
+  }
+  .damage { color: #ff6b6b; }
+  .heal { color: #51cf66; }
+  .system { color: #ffd43b; }
+</style>
+</head>
+<body>
+
+<div id="game-container">
+  <!-- ステータス表示 -->
+  <div class="window">
+    <div id="status-bar"></div>
+    <div id="equip-bar"></div>
+  </div>
+
+  <!-- メッセージログ -->
+  <div id="log-window" class="window"></div>
+
+  <!-- コマンドボタン -->
+  <div id="command-window" class="window"></div>
+</div>
+
+<script>
+// === ゲームデータ設定 ===
+const player = {
+  name: "勇者",
+  lv: 1,
+  hp: 50, maxHp: 50,
+  mp: 20, maxMp: 20,
+  baseAtk: 10,
+  baseDef: 5,
+  exp: 0, nextExp: 20,
+  gold: 50,
+  weapon: { name: "ひのきの棒", atk: 3 },
+  armor: { name: "布の服", def: 2 },
+  get atk() { return this.baseAtk + this.weapon.atk; },
+  get def() { return this.baseDef + this.armor.def; }
+};
+
+const monsters = [
+  { name: "スライム", hp: 25, atk: 12, def: 2, exp: 10, gold: 15 },
+  { name: "ゴブリン", hp: 45, atk: 18, def: 5, exp: 22, gold: 30 },
+  { name: "オーク", hp: 80, atk: 28, def: 10, exp: 45, gold: 60 },
+  { name: "ドラゴン", hp: 150, atk: 42, def: 18, exp: 120, gold: 150 }
+];
+
+const boss = { name: "魔王ゾーマ", hp: 300, atk: 58, def: 25, exp: 999, gold: 999, isBoss: true };
+
+const shopItems = [
+  { type: "weapon", name: "銅の剣", power: 8, price: 60 },
+  { type: "weapon", name: "鋼の剣", power: 18, price: 180 },
+  { type: "weapon", name: "伝説の聖剣", power: 35, price: 450 },
+  { type: "armor", name: "革の鎧", power: 7, price: 50 },
+  { type: "armor", name: "鉄の鎧", power: 16, price: 160 },
+  { type: "armor", name: "光の鎧", power: 30, price: 400 }
+];
+
+let currentEnemy = null;
+
+// === UI更新関数 ===
+function updateStatus() {
+  document.getElementById("status-bar").innerHTML = `
+    <span>${player.name} Lv.${player.lv}</span>
+    <span>HP: ${player.hp}/${player.maxHp}</span>
+    <span>MP: ${player.mp}/${player.maxMp}</span>
+    <span>${player.gold} G</span>
+  `;
+  document.getElementById("equip-bar").innerHTML = `
+    攻撃力: ${player.atk} (${player.weapon.name}) ｜ 守備力: ${player.def} (${player.armor.name}) ｜ 次のLvまで: ${player.nextExp - player.exp} EXP
+  `;
+}
+
+function log(text, className = "") {
+  const logWin = document.getElementById("log-window");
+  const p = document.createElement("div");
+  if (className) p.className = className;
+  p.innerHTML = text;
+  logWin.appendChild(p);
+  logWin.scrollTop = logWin.scrollHeight;
+}
+
+function setCommands(commands) {
+  const cmdWin = document.getElementById("command-window");
+  cmdWin.innerHTML = "";
+  commands.forEach(cmd => {
+    const btn = document.createElement("button");
+    btn.textContent = cmd.label;
+    btn.onclick = cmd.action;
+    cmdWin.appendChild(btn);
+  });
+}
+
+// === 街（拠点）の処理 ===
+function goTown() {
+  currentEnemy = null;
+  updateStatus();
+  log("【始まりの街】どうしますか？", "system");
+  setCommands([
+    { label: "冒険に出る（雑魚戦）", action: startBattle },
+    { label: "宿屋に泊まる (20G)", action: restInn },
+    { label: "武器・防具屋へ行く", action: openShop },
+    { label: "魔王城へ挑む（ボス）", action: startBossBattle }
+  ]);
+}
+
+function restInn() {
+  if (player.gold < 20) {
+    log("お金が足りません！", "damage");
+    return;
+  }
+  player.gold -= 20;
+  player.hp = player.maxHp;
+  player.mp = player.maxMp;
+  updateStatus();
+  log("宿屋に泊まり、HPとMPが全回復した！", "heal");
+}
+
+function openShop() {
+  log("【武器・防具屋】どれを買いますか？", "system");
+  const cmds = shopItems.map(item => ({
+    label: `${item.name} (+${item.power}) : ${item.price}G`,
+    action: () => buyItem(item)
+  }));
+  cmds.push({ label: "店を出る", action: goTown });
+  setCommands(cmds);
+}
+
+function buyItem(item) {
+  if (player.gold < item.price) {
+    log("ゴールドが足りません！", "damage");
+    return;
+  }
+  player.gold -= item.price;
+  if (item.type === "weapon") {
+    player.weapon = { name: item.name, atk: item.power };
+  } else {
+    player.armor = { name: item.name, def: item.power };
+  }
+  updateStatus();
+  log(`${item.name}を購入し、装備した！`, "system");
+}
+
+// === 戦闘処理 ===
+function startBattle() {
+  // レベルに応じた敵をランダム選出
+  const maxIndex = Math.min(monsters.length - 1, Math.floor((player.lv - 1) / 2) + 1);
+  const template = monsters[Math.floor(Math.random() * (maxIndex + 1))];
+  currentEnemy = { ...template };
+  log(`野生の <b>${currentEnemy.name}</b> が現れた！`, "damage");
+  battleMenu();
+}
+
+function startBossBattle() {
+  currentEnemy = { ...boss };
+  log(`魔王城の最深部…… <b>${currentEnemy.name}</b> が立ちはだかる！`, "damage");
+  battleMenu();
+}
+
+function battleMenu() {
+  updateStatus();
+  setCommands([
+    { label: "たたかう", action: playerAttack },
+    { label: "メラ（攻撃魔法 / MP5）", action: castFire },
+    { label: "ホイミ（回復魔法 / MP4）", action: castHeal },
+    { label: "にげる", action: runAway }
+  ]);
+}
+
+function calcDamage(atk, def) {
+  const base = Math.max(1, atk - Math.floor(def / 2));
+  const variance = Math.floor(Math.random() * 5) - 2;
+  return Math.max(1, base + variance);
+}
+
+function playerAttack() {
+  const dmg = calcDamage(player.atk, currentEnemy.def);
+  currentEnemy.hp -= dmg;
+  log(`${player.name}の攻撃！ ${currentEnemy.name}に <span class="damage">${dmg}</span> のダメージ！`);
+  checkEnemyStatus();
+}
+
+function castFire() {
+  if (player.mp < 5) {
+    log("MPが足りない！", "damage");
+    return;
+  }
+  player.mp -= 5;
+  const dmg = 25 + player.lv * 8;
+  currentEnemy.hp -= dmg;
+  log(`${player.name}はメラを唱えた！ ${currentEnemy.name}に <span class="damage">${dmg}</span> の大ダメージ！`);
+  checkEnemyStatus();
+}
+
+function castHeal() {
+  if (player.mp < 4) {
+    log("MPが足りない！", "damage");
+    return;
+  }
+  player.mp -= 4;
+  const healAmt = 30 + player.lv * 10;
+  player.hp = Math.min(player.maxHp, player.hp + healAmt);
+  log(`${player.name}はホイミを唱えた！ HPが <span class="heal">${healAmt}</span> 回復した！`);
+  updateStatus();
+  enemyTurn();
+}
+
+function runAway() {
+  if (currentEnemy.isBoss) {
+    log("魔王からは逃げられない！", "damage");
+    enemyTurn();
+    return;
+  }
+  if (Math.random() < 0.6) {
+    log("うまく逃げ切った！", "system");
+    goTown();
+  } else {
+    log("回り込まれてしまった！", "damage");
+    enemyTurn();
+  }
+}
+
+function checkEnemyStatus() {
+  updateStatus();
+  if (currentEnemy.hp <= 0) {
+    winBattle();
+  } else {
+    enemyTurn();
+  }
+}
+
+function enemyTurn() {
+  const dmg = calcDamage(currentEnemy.atk, player.def);
+  player.hp = Math.max(0, player.hp - dmg);
+  log(`${currentEnemy.name}の攻撃！ ${player.name}は <span class="damage">${dmg}</span> のダメージを受けた！`);
+  updateStatus();
+
+  if (player.hp <= 0) {
+    log("あなたは力尽きてしまった……（所持金が半分になり街へ戻されます）", "damage");
+    player.gold = Math.floor(player.gold / 2);
+    player.hp = player.maxHp;
+    player.mp = player.maxMp;
+    setTimeout(goTown, 1500);
+  } else {
+    battleMenu();
+  }
+}
+
+function winBattle() {
+  log(`<b>${currentEnemy.name}</b> を倒した！`, "system");
+  if (currentEnemy.isBoss) {
+    log("🎉 おめでとう！魔王を倒し、世界に平和が戻った！（ゲームクリア）", "heal");
+    setCommands([{ label: "最初からもう一度遊ぶ", action: () => location.reload() }]);
+    return;
+  }
+
+  player.exp += currentEnemy.exp;
+  player.gold += currentEnemy.gold;
+  log(`${currentEnemy.exp} EXP と ${currentEnemy.gold} G を手に入れた！`);
+
+  // レベルアップ判定
+  while (player.exp >= player.nextExp) {
+    player.lv++;
+    player.exp -= player.nextExp;
+    player.nextExp = Math.floor(player.nextExp * 1.5);
+    player.maxHp += 15;
+    player.maxMp += 6;
+    player.baseAtk += 4;
+    player.baseDef += 3;
+    player.hp = player.maxHp;
+    player.mp = player.maxMp;
+    log(`🌟 レベルアップ！ Lv.${player.lv} になった！全ステータスが上昇しHP/MPが全快！`, "heal");
+  }
+  goTown();
+}
+
+// === ゲーム開始 ===
+log("ようこそ！闇の魔王を倒す冒険の始まりです。", "system");
+goTown();
+</script>
+</body>
+</html>
